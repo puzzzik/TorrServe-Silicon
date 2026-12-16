@@ -282,6 +282,10 @@ final class SearchViewModel: ObservableObject {
         let jackettCandidates = self.jackettCandidates
         let usesAutomaticJackett = automaticJackett
         let catalogQueries = catalogContext?.queries ?? []
+        if catalogContext != nil,
+           !catalogQueries.contains(where: { $0.caseInsensitiveCompare(value) == .orderedSame }) {
+            linkCatalogMetadata = false
+        }
         let searchQueries = catalogQueries.first == value ? catalogQueries : [value]
         activeSearchQuery = value
         isSearching = true

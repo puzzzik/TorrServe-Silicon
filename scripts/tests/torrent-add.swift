@@ -311,9 +311,20 @@ private enum Checks {
         try check(additions.count == 2 && additions[1].1 == item.id && model.playbackTorrent?.hash == "fixture-hash",
                   "Catalog add lost the library notification, metadata or playback")
 
+        model.query = "different title"
+        model.search(language: .english)
+        try await waitUntil { !model.isSearching }
+        guard let customResult = model.results.first(where: { $0.title == "Magnet" }) else {
+            throw TestFailure("Jackett result missing from the custom query")
+        }
+        model.add(customResult, language: .english, serverIsRunning: true)
+        try await waitUntil { model.addingResultID == nil }
+        try check(additions.count == 3 && additions[2].1 == nil,
+                  "A custom query inherited the previous catalog title")
+
         model.add(release(origin + "/html"), language: .russian, serverIsRunning: true)
         try await waitUntil { model.addingResultID == nil }
-        try check(additions.count == 2 && model.alert?.message.contains("веб-страниц") == true,
+        try check(additions.count == 3 && model.alert?.message.contains("веб-страниц") == true,
                   "Invalid torrent reached the library or lost its localized error")
         print("SearchViewModel and media catalog addition checks passed")
     }
