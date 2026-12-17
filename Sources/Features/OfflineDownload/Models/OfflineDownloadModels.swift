@@ -54,6 +54,7 @@ struct OfflineDownloadRecord: Codable, Equatable, Sendable {
     let completedAt: Date
     // Older history records remain valid when this field is absent.
     var media: OfflineMediaInfo? = nil
+    var isExternal: Bool? = nil
 }
 
 enum OfflineDownloadDirectoryError: Error, Equatable, Sendable {

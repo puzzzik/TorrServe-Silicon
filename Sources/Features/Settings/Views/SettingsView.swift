@@ -61,9 +61,9 @@ struct SettingsView: View {
             Text(offlineDownloadError ?? "")
         }
         .confirmationDialog(
-            model.language == .russian
-                ? "Удалить загруженный фильм?"
-                : "Delete downloaded movie?",
+            pendingOfflineDownloadDeletion?.isExternal == true
+                ? LibraryTexts(language: model.language).unlinkDownloadedFileQuestion
+                : (model.language == .russian ? "Удалить загруженный фильм?" : "Delete downloaded movie?"),
             isPresented: Binding(
                 get: { pendingOfflineDownloadDeletion != nil },
                 set: { isPresented in
@@ -74,7 +74,7 @@ struct SettingsView: View {
             )
         ) {
             Button(
-                model.language == .russian ? "Удалить" : "Delete",
+                LibraryTexts(language: model.language).offlineDownloadRemovalTitle(pendingOfflineDownloadDeletion),
                 role: .destructive
             ) {
                 deletePendingOfflineDownload()
@@ -339,6 +339,7 @@ struct SettingsView: View {
                     Spacer()
                     Button(model.language == .russian ? "Выбрать…" : "Choose…") { chooseOfflineDownloadFolder() }
                 }
+                .searchableSetting(model.language == .russian ? "Папка загрузок" : "Download folder")
                 Text(offlineDownloadFolderPath)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -346,9 +347,15 @@ struct SettingsView: View {
                     .truncationMode(.middle)
                     .textSelection(.enabled)
                     .help(offlineDownloadFolderPath)
+
+                let torrentFoldersTitle = model.language == .russian
+                    ? "Создавать папку для каждой раздачи"
+                    : "Create a folder for each torrent"
+                Toggle(torrentFoldersTitle, isOn: $offlineDownloadManager.createsTorrentFolders)
+                    .toggleStyle(.checkbox)
+                    .searchableSetting(torrentFoldersTitle)
             }
             .padding(.vertical, 12)
-            .searchableSetting(model.language == .russian ? "Папка загрузок" : "Download folder")
         }
 
         settingsSection(
@@ -452,8 +459,8 @@ struct SettingsView: View {
                 pendingOfflineDownloadDeletion = record
             } label: {
                 Label(
-                    model.language == .russian ? "Удалить" : "Delete",
-                    systemImage: "trash"
+                    LibraryTexts(language: model.language).offlineDownloadRemovalTitle(record),
+                    systemImage: record.isExternal == true ? "link.badge.minus" : "trash"
                 )
             }
             .buttonStyle(.bordered)
@@ -512,7 +519,7 @@ struct SettingsView: View {
         pendingOfflineDownloadDeletion = nil
 
         do {
-            try offlineDownloadManager.moveCompletedDownloadToTrash(
+            try offlineDownloadManager.removeCompletedDownload(
                 sourceURL: record.sourceURL,
                 expectedLength: record.expectedLength
             )

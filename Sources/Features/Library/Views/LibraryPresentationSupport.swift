@@ -59,6 +59,24 @@ struct LibraryTexts {
             : "Selected items: \(count)"
     }
     var files: String { language == .russian ? "Файлы" : "Files" }
+    var checkDownloadedFiles: String {
+        language == .russian ? "Проверить скачанные файлы" : "Check Downloaded Files"
+    }
+    var downloadedFilesFolderPrompt: String {
+        language == .russian
+            ? "Выберите папку с файлами этой раздачи."
+            : "Choose the folder containing this torrent’s files."
+    }
+    func downloadedFilesCheckResult(_ count: Int) -> String {
+        if count == 0 {
+            return language == .russian
+                ? "Новых файлов для офлайн-просмотра не найдено. Проверьте папку, имена и размеры файлов."
+                : "No new offline files found. Check the folder, filenames, and file sizes."
+        }
+        return language == .russian
+            ? "Добавлено файлов для офлайн-просмотра: \(count)."
+            : "Files added for offline viewing: \(count)."
+    }
     var metadataLoading: String {
         language == .russian ? "Получение метаданных torrent…" : "Fetching torrent metadata…"
     }
@@ -106,6 +124,13 @@ struct LibraryTexts {
     var retryDownload: String { language == .russian ? "Повторить" : "Retry" }
     var showInFinder: String { language == .russian ? "Показать в Finder" : "Show in Finder" }
     var deleteDownloadedFile: String { language == .russian ? "Удалить" : "Delete" }
+    var unlinkDownloadedFile: String { language == .russian ? "Убрать из офлайн" : "Remove from Offline" }
+    var unlinkDownloadedFileQuestion: String {
+        language == .russian ? "Убрать файл из офлайн-библиотеки?" : "Remove this file from the offline library?"
+    }
+    func offlineDownloadRemovalTitle(_ record: OfflineDownloadRecord?) -> String {
+        return record?.isExternal == true ? unlinkDownloadedFile : deleteDownloadedFile
+    }
     var deleteDownloadedFileQuestion: String {
         language == .russian ? "Удалить скачанный файл?" : "Delete the downloaded file?"
     }

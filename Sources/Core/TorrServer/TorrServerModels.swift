@@ -1,6 +1,6 @@
 import Foundation
 
-struct NativeTorrentFile: Decodable, Hashable, Identifiable {
+struct NativeTorrentFile: Decodable, Hashable, Identifiable, Sendable {
     let id: Int
     let path: String
     let length: Int64

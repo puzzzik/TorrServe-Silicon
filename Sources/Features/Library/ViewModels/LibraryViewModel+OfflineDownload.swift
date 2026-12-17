@@ -154,14 +154,63 @@ extension LibraryViewModel {
         offlineDownloadMatches(torrent: torrent, file: file)
     }
 
+    func checkDownloadedFiles(in torrent: NativeTorrent, language: AppLanguage) async {
+        let texts = LibraryTexts(language: language)
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = false
+        panel.prompt = texts.checkDownloadedFiles
+        panel.message = texts.downloadedFilesFolderPrompt
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+
+        let files = torrent.playableFiles
+        let matches = await Task.detached(priority: .userInitiated) {
+            return OfflineDownloadFolderScanner.matches(in: folder, files: files)
+        }.value
+        let media = offlineMediaInfo(for: torrent)
+        let requests = files.compactMap { file -> OfflineDownloadRequest? in
+            guard let destinationURL = matches[file],
+                  let sourceURL = api.streamURL(torrent: torrent, file: file) else { return nil }
+            let request = OfflineDownloadRequest(
+                sourceURL: sourceURL,
+                destinationURL: destinationURL,
+                expectedLength: file.length,
+                media: media
+            )
+            return request
+        }
+
+        do {
+            let count = try offlineDownloadManager.registerExternalDownloads(requests)
+            alert = AppAlert(
+                title: texts.checkDownloadedFiles,
+                message: texts.downloadedFilesCheckResult(count)
+            )
+        } catch {
+            alert = AppAlert(title: texts.checkDownloadedFiles, message: error.localizedDescription)
+        }
+    }
+
+    func isExternalDownload(torrent: NativeTorrent, file: NativeTorrentFile, destination: URL) -> Bool {
+        guard let sourceURL = api.streamURL(torrent: torrent, file: file) else { return false }
+        return offlineDownloadManager.completedDownloads.contains { record in
+            return record.isExternal == true && record.sourceURL == sourceURL
+                && record.destinationURL == destination && record.expectedLength == file.length
+        }
+    }
+
     func downloadOffline(
         torrent: NativeTorrent,
         file: NativeTorrentFile,
         language: AppLanguage
     ) {
         do {
+            let name = torrent.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let destinationURL = try offlineDownloadManager.destinationURL(
-                for: file.displayName
+                for: file.displayName,
+                torrentName: name.isEmpty ? torrent.displayTitle : name,
+                torrentID: torrent.id
             )
             startOfflineDownload(
                 torrent: torrent,
@@ -294,7 +343,7 @@ extension LibraryViewModel {
         }
 
         do {
-            try offlineDownloadManager.moveCompletedDownloadToTrash(
+            try offlineDownloadManager.removeCompletedDownload(
                 sourceURL: sourceURL,
                 expectedLength: file.length
             )

@@ -15,6 +15,7 @@ struct OfflineDownloadsView: View {
     @AppStorage("OfflineLibraryDisplayMode") private var displayMode = LibraryDisplayMode.compact
 
     private var isRussian: Bool { language == .russian }
+    private var texts: LibraryTexts { LibraryTexts(language: language) }
     private var records: [OfflineDownloadRecord] {
         (manager.completedDownloads + preview.records).sorted { $0.completedAt > $1.completedAt }
     }
@@ -57,17 +58,17 @@ struct OfflineDownloadsView: View {
             Text(errorMessage ?? "")
         }
         .confirmationDialog(
-            isRussian ? "Удалить скачанный файл?" : "Delete downloaded file?",
+            pendingDeletion?.isExternal == true ? texts.unlinkDownloadedFileQuestion : texts.deleteDownloadedFileQuestion,
             isPresented: Binding(
                 get: { pendingDeletion != nil },
                 set: { if !$0 { pendingDeletion = nil } }
             ),
             presenting: pendingDeletion
         ) { record in
-            Button(isRussian ? "Переместить в Корзину" : "Move to Trash", role: .destructive) {
+            Button(removalActionTitle(record), role: .destructive) {
                 pendingDeletion = nil
                 do {
-                    try manager.moveCompletedDownloadToTrash(sourceURL: record.sourceURL, expectedLength: record.expectedLength)
+                    try manager.removeCompletedDownload(sourceURL: record.sourceURL, expectedLength: record.expectedLength)
                 } catch {
                     errorMessage = error.localizedDescription
                 }
@@ -76,6 +77,11 @@ struct OfflineDownloadsView: View {
         } message: { record in
             Text(record.destinationURL.lastPathComponent)
         }
+    }
+
+    private func removalActionTitle(_ record: OfflineDownloadRecord) -> String {
+        if record.isExternal == true { return texts.unlinkDownloadedFile }
+        return isRussian ? "Переместить в Корзину" : "Move to Trash"
     }
 
     private var downloadedFiles: some View {
@@ -198,6 +204,7 @@ struct OfflineDownloadsView: View {
 
     private func fileRow(_ record: OfflineDownloadRecord) -> some View {
         let isDemo = preview.contains(record)
+        let removalTitle = texts.offlineDownloadRemovalTitle(record)
         let available = isDemo || manager.completedDestination(sourceURL: record.sourceURL, expectedLength: record.expectedLength) == record.destinationURL
         return HStack(spacing: 14) {
             Image(systemName: "film")
@@ -243,11 +250,11 @@ struct OfflineDownloadsView: View {
                 if isDemo { preview.remove(record) }
                 else { pendingDeletion = record }
             } label: {
-                Image(systemName: "trash")
+                Image(systemName: record.isExternal == true ? "link.badge.minus" : "trash")
             }
             .buttonStyle(.borderless)
-            .help(isRussian ? "Удалить скачанный файл" : "Delete downloaded file")
-            .accessibilityLabel(isRussian ? "Удалить скачанный файл" : "Delete downloaded file")
+            .help(removalTitle)
+            .accessibilityLabel(removalTitle)
         }
         .padding(.vertical, 16)
         .help(record.destinationURL.path)

@@ -2,6 +2,8 @@ import AppKit
 import SwiftUI
 
 struct TorrentDetailView: View {
+    @State private var checkingDownloadedFiles = false
+
     let torrent: NativeTorrent
     @ObservedObject var model: LibraryViewModel
     @ObservedObject var offlineDownloadManager: OfflineDownloadManager
@@ -154,13 +156,12 @@ struct TorrentDetailView: View {
                 ScrollView {
                     LazyVStack(spacing: 6) {
                         ForEach(torrent.allFiles, id: \.stableID) { file in
+                            let offlineState = model.offlineDownloadState(torrent: torrent, file: file)
                             TorrentFileRow(
                                 file: file,
                                 texts: texts,
-                                offlineState: model.offlineDownloadState(
-                                    torrent: torrent,
-                                    file: file
-                                ),
+                                offlineState: offlineState,
+                                isExternalDownload: isExternalDownload(file: file, state: offlineState),
                                 offlineDownloadDisabled: model.offlineDownloadIsUnavailable(
                                     torrent: torrent,
                                     file: file
@@ -211,6 +212,24 @@ struct TorrentDetailView: View {
             Label(texts.files, systemImage: "list.bullet.rectangle")
                 .font(.headline)
             Spacer()
+            Button {
+                checkingDownloadedFiles = true
+                Task {
+                    await model.checkDownloadedFiles(in: torrent, language: language)
+                    checkingDownloadedFiles = false
+                }
+            } label: {
+                if checkingDownloadedFiles {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Label(texts.checkDownloadedFiles, systemImage: "folder.badge.checkmark")
+                        .lineLimit(1)
+                }
+            }
+            .controlSize(.small)
+            .disabled(checkingDownloadedFiles || torrent.playableFiles.isEmpty)
+            .help(texts.checkDownloadedFiles)
+            .accessibilityLabel(texts.checkDownloadedFiles)
             if torrent.playableFiles.count > 1 {
                 ForEach(PlaybackPlaylist.Start.allCases, id: \.self) { start in
                     Button {
@@ -232,6 +251,11 @@ struct TorrentDetailView: View {
                 }
             }
         }
+    }
+
+    private func isExternalDownload(file: NativeTorrentFile, state: OfflineDownloadState?) -> Bool {
+        guard case .completed(let url) = state else { return false }
+        return model.isExternalDownload(torrent: torrent, file: file, destination: url)
     }
 
     @ViewBuilder
@@ -376,6 +400,7 @@ struct TorrentFileRow: View {
     let file: NativeTorrentFile
     let texts: LibraryTexts
     let offlineState: OfflineDownloadState?
+    let isExternalDownload: Bool
     let offlineDownloadDisabled: Bool
     let play: () -> Void
     let download: () -> Void
@@ -430,16 +455,20 @@ struct TorrentFileRow: View {
             in: RoundedRectangle(cornerRadius: 11, style: .continuous)
         )
         .alert(
-            texts.deleteDownloadedFileQuestion,
+            isExternalDownload ? texts.unlinkDownloadedFileQuestion : texts.deleteDownloadedFileQuestion,
             isPresented: $showsDeleteConfirmation
         ) {
             Button(texts.cancel, role: .cancel) {}
-            Button(texts.deleteDownloadedFile, role: .destructive) {
+            Button(removeDownloadTitle, role: .destructive) {
                 deleteDownload()
             }
         } message: {
-            Text(texts.deleteDownloadedFileHint(file.displayName))
+            Text(isExternalDownload ? file.displayName : texts.deleteDownloadedFileHint(file.displayName))
         }
+    }
+
+    private var removeDownloadTitle: String {
+        return isExternalDownload ? texts.unlinkDownloadedFile : texts.deleteDownloadedFile
     }
 
     @ViewBuilder
@@ -487,12 +516,12 @@ struct TorrentFileRow: View {
                 Button {
                     showsDeleteConfirmation = true
                 } label: {
-                    Label(texts.deleteDownloadedFile, systemImage: "trash")
+                    Label(removeDownloadTitle, systemImage: isExternalDownload ? "link.badge.minus" : "trash")
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .tint(.gray)
-                .help(texts.deleteDownloadedFile)
+                .help(removeDownloadTitle)
             case .failed(let failure, let checkpoint):
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)

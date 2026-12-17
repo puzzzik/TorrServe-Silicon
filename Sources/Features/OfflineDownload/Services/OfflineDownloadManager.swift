@@ -1,4 +1,5 @@
 import Combine
+import CryptoKit
 import Foundation
 
 @MainActor
@@ -8,6 +9,9 @@ final class OfflineDownloadManager: ObservableObject {
     @Published private(set) var completedDownloads: [OfflineDownloadRecord] = []
     @Published private(set) var queuedRequests: [OfflineDownloadRequest] = []
     @Published private(set) var downloadDirectoryURL: URL?
+    @Published var createsTorrentFolders: Bool {
+        didSet { userDefaults.set(createsTorrentFolders, forKey: Self.createsTorrentFoldersKey) }
+    }
 
     var onCompleted: ((OfflineDownloadRequest, URL) -> Void)?
     var onFailed: ((OfflineDownloadRequest, OfflineDownloadFailure) -> Void)?
@@ -32,6 +36,7 @@ final class OfflineDownloadManager: ObservableObject {
     private var historyLoadError: Error?
 
     private static let downloadDirectoryKey = "OfflineDownloadConfiguredDirectory"
+    private static let createsTorrentFoldersKey = "OfflineDownloadCreatesTorrentFolders"
     private static let autoResumeKey = "OfflineDownloadAutoResumePending"
     private static let diskSafetyReserve: Int64 = 1_073_741_824
 
@@ -61,6 +66,7 @@ final class OfflineDownloadManager: ObservableObject {
         )
         self.fileManager = fileManager
         self.userDefaults = userDefaults
+        createsTorrentFolders = userDefaults.object(forKey: Self.createsTorrentFoldersKey) as? Bool ?? true
         self.recycleCompletedFile = recycleCompletedFile ?? { url in
             var resultingURL: NSURL?
             try fileManager.trashItem(at: url, resultingItemURL: &resultingURL)
@@ -100,11 +106,40 @@ final class OfflineDownloadManager: ObservableObject {
         downloadDirectoryURL = standardizedURL
     }
 
-    func destinationURL(for filename: String) throws -> URL {
-        guard let directoryURL = downloadDirectoryURL else {
+    func destinationURL(
+        for filename: String,
+        torrentName: String,
+        torrentID: String
+    ) throws -> URL {
+        guard let root = downloadDirectoryURL else {
             throw OfflineDownloadDirectoryError.unavailable
         }
+        try prepareDownloadDirectory(root)
 
+        let directoryURL: URL
+        if createsTorrentFolders {
+            directoryURL = torrentDirectory(
+                in: root,
+                name: torrentName,
+                id: torrentID
+            )
+            try prepareDownloadDirectory(directoryURL)
+            let attributes = try fileManager.attributesOfItem(atPath: directoryURL.path)
+            guard attributes[.type] as? FileAttributeType == .typeDirectory else {
+                throw OfflineDownloadDirectoryError.notDirectory(directoryURL)
+            }
+        } else {
+            directoryURL = root
+        }
+
+        let filenameComponent = URL(fileURLWithPath: filename).lastPathComponent
+        let invalidComponent = filenameComponent.isEmpty || filenameComponent == "." || filenameComponent == ".."
+        let safeFilename = invalidComponent ? "TorrServe-download" : filenameComponent
+        let preferredURL = directoryURL.appendingPathComponent(safeFilename, isDirectory: false)
+        return availableDestinationURL(startingAt: preferredURL)
+    }
+
+    private func prepareDownloadDirectory(_ directoryURL: URL) throws {
         do {
             try fileManager.createDirectory(
                 at: directoryURL,
@@ -126,13 +161,54 @@ final class OfflineDownloadManager: ObservableObject {
         guard fileManager.isWritableFile(atPath: directoryURL.path) else {
             throw OfflineDownloadDirectoryError.notWritable(directoryURL)
         }
+    }
 
-        let safeFilename = URL(fileURLWithPath: filename).lastPathComponent
-        let preferredURL = directoryURL.appendingPathComponent(
-            safeFilename.isEmpty ? "TorrServe-download" : safeFilename,
-            isDirectory: false
+    private func torrentDirectory(
+        in root: URL,
+        name: String,
+        id: String
+    ) -> URL {
+        let normalizedID = id.lowercased()
+        let isHexHash = normalizedID.range(of: #"\A(?:[a-f0-9]{40}|[a-f0-9]{64})\z"#, options: .regularExpression) != nil
+        let folderID: String
+        if isHexHash {
+            folderID = normalizedID
+        } else {
+            let digest = SHA256.hash(data: Data(normalizedID.utf8))
+            folderID = digest.map { String(format: "%02x", $0) }.joined()
+        }
+        let suffix = " [\(folderID)]"
+        let folderName = Self.torrentFolderName(name) + suffix
+        let preferred = root.appendingPathComponent(folderName, isDirectory: true)
+        if fileManager.fileExists(atPath: preferred.path) { return preferred }
+
+        // The info hash still identifies the folder if the title has changed.
+        let entries = try? fileManager.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
         )
-        return availableDestinationURL(startingAt: preferredURL)
+        let existing = entries?.first { url in
+            return url.lastPathComponent.hasSuffix(suffix)
+                && (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+        }
+        guard let existing else { return preferred }
+        return root.appendingPathComponent(existing.lastPathComponent, isDirectory: true)
+    }
+
+    private static func torrentFolderName(_ name: String) -> String {
+        let invalid = CharacterSet(charactersIn: "/:\\").union(.controlCharacters)
+        let trimmedCharacters = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "."))
+        let cleaned = name.components(separatedBy: invalid).joined(separator: " ")
+            .trimmingCharacters(in: trimmedCharacters)
+            .decomposedStringWithCanonicalMapping
+        var byteCount = 0
+        let prefix = cleaned.prefix { character in
+            byteCount += String(character).utf8.count
+            return byteCount <= 160
+        }
+        let folderName = String(prefix).trimmingCharacters(in: trimmedCharacters)
+        return folderName.isEmpty ? "Torrent" : folderName
     }
 
     func completedDestination(
@@ -161,7 +237,39 @@ final class OfflineDownloadManager: ObservableObject {
         restoreCompletedDownloads()
     }
 
-    func moveCompletedDownloadToTrash(
+    func registerExternalDownloads(_ requests: [OfflineDownloadRequest]) throws -> Int {
+        guard !requests.isEmpty else { return 0 }
+        if let historyLoadError { throw historyLoadError }
+        var records = completedDownloads
+        var added = 0
+        for request in requests {
+            let sourceURL = request.sourceURL
+            let length = request.expectedLength
+            guard !containsRequest(sourceURL: sourceURL, expectedLength: length),
+                  completedDestination(sourceURL: sourceURL, expectedLength: length) == nil,
+                  !records.contains(where: { $0.destinationURL == request.destinationURL }),
+                  completedFileIsValid(at: request.destinationURL, expectedLength: length) else {
+                continue
+            }
+            records.removeAll { $0.sourceURL == sourceURL && $0.expectedLength == length }
+            let record = OfflineDownloadRecord(
+                sourceURL: sourceURL,
+                destinationURL: request.destinationURL,
+                expectedLength: length,
+                completedAt: Date(),
+                media: request.media,
+                isExternal: true
+            )
+            records.append(record)
+            added += 1
+        }
+        guard added > 0 else { return 0 }
+        try historyStore.save(records)
+        completedDownloads = records
+        return added
+    }
+
+    func removeCompletedDownload(
         sourceURL: URL,
         expectedLength: Int64
     ) throws {
@@ -169,6 +277,13 @@ final class OfflineDownloadManager: ObservableObject {
         guard let record = completedDownloads.last(where: {
             $0.sourceURL == sourceURL && $0.expectedLength == expectedLength
         }) else {
+            return
+        }
+
+        if record.isExternal == true {
+            let remainingRecords = completedDownloads.filter { $0 != record }
+            try historyStore.save(remainingRecords)
+            completedDownloads = remainingRecords
             return
         }
 
